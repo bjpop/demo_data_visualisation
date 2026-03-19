@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Genomic & Phenotypic Data Explorer</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            background-color: #fcfcfc;
+            overflow: auto;
+        }
+
+        #tree-container { display: inline-block; padding: 20px; }
+
+        #controls {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            z-index: 3000;
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn {
+            padding: 8px 16px;
+            background: #333;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 13px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+
+        .btn:hover { background: #555; }
+
+        /* The visible circle */
+        .node circle.main-circle { 
+            fill: #fff; 
+            stroke-width: 3px; 
+            cursor: pointer;
+            transition: stroke-width 0.2s, r 0.2s; 
+        }
+
+        /* An invisible circle to make clicking easier */
+        .node circle.hitbox {
+            fill: transparent;
+            cursor: pointer;
+            pointer-events: auto;
+        }
+
+        .node text { 
+            font: 13px sans-serif; 
+            fill: #333;
+            text-shadow: 0 1px 0 #fff, 0 -1px 0 #fff, 1px 0 0 #fff, -1px 0 0 #fff;
+            pointer-events: none; /* Let clicks pass through to the hitbox/circle */
+        }
+
+        .has-description {
+            fill: #0645ad !important;
+            text-decoration: underline;
+            cursor: pointer !important;
+            font-weight: bold;
+            pointer-events: auto !important; /* Re-enable clicks for tooltip descriptions */
+        }
+
+        .link { 
+            fill: none; 
+            stroke: #e8e8e8; 
+            stroke-width: 2px; 
+            pointer-events: none; /* Never block a node click */
+        }
+
+        .tooltip {
+            position: absolute;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.98);
+            border-left: 5px solid #333;
+            border-top: 1px solid #ccc;
+            border-right: 1px solid #ccc;
+            border-bottom: 1px solid #ccc;
+            border-radius: 4px;
+            pointer-events: auto; 
+            opacity: 0;
+            font-size: 13px;
+            line-height: 1.6;
+            width: 380px;
+            box-shadow: 5px 5px 15px rgba(0,0,0,0.1);
+            color: #333;
+            z-index: 4000;
+        }
+
+        .tooltip b { display: block; margin-bottom: 5px; font-size: 15px; }
+        .tooltip i { display: block; font-size: 11px; color: #666; margin-bottom: 10px; }
+        .tooltip a { display: inline-block; margin-top: 10px; color: #0645ad; font-weight: bold; }
+
+        .legend {
+            position: fixed;
+            bottom: 20px; left: 20px;
+            background: white; padding: 10px;
+            border: 1px solid #ccc; border-radius: 4px;
+            z-index: 1001;
+        }
+        .legend-item { display: flex; align-items: center; margin-bottom: 5px; font-size: 12px; }
+        .legend-color { width: 12px; height: 12px; margin-right: 8px; border-radius: 2px; }
+    </style>
+</head>
+<body>
+
+    <div id="controls">
+        <button class="btn" onclick="expandAll()">Expand All</button>
+        <button class="btn" onclick="collapseAll()">Collapse All</button>
+    </div>
+
+    <div id="tooltip" class="tooltip"></div>
+    
+    <div class="legend">
+        <div class="legend-item"><div class="legend-color" style="background: #FF9800;"></div> Demographics</div>
+        <div class="legend-item"><div class="legend-color" style="background: #4CAF50;"></div> Phenotyping</div>
+        <div class="legend-item"><div class="legend-color" style="background: #2196F3;"></div> Biological Sample</div>
+    </div>
+
+    <div id="tree-container"></div>
+
+    <script>
+        const descriptions = {
+            "ethnicity": { "title": "Ethnicity", "text": "Social group that shares a common heritage, ancestry, or language.", "url": "https://en.wikipedia.org/wiki/Ethnicity" },
+            "anthropometry": { "title": "Anthropometry", "text": "Measurement of the human body, commonly weight and BMI assessment.", "url": "https://en.wikipedia.org/wiki/Anthropometry" },
+            "cognitive function": { "title": "Cognition", "text": "Mental process of acquiring knowledge through thought and experience.", "url": "https://en.wikipedia.org/wiki/Cognition" },
+            "whole genome sequencing": { 
+                "title": "Whole Genome Sequencing (WGS)", 
+                "subtitle": "Illumina NovaSeq X series (XLEAP-SBS)",
+                "text": "Genomic DNA extracted from whole blood. <br><b>Mass used:</b> ~100-200ng DNA input. <br><b>Method:</b> PCR-free library preparation. <br><b>Sequencing Depth:</b> 30x average coverage. <br><b>Platform:</b> High-throughput XLEAP-SBS chemistry.", 
+                "url": "https://www.illumina.com/systems/sequencing-platforms/novaseq-x.html" 
+            },
+            "SNVs and indels": { "title": "SNVs & Indels", "text": "Single-letter typos (SNVs) and small additions or removals (Indels) in DNA.", "url": "https://en.wikipedia.org/wiki/Single-nucleotide_variant" }
+        };
+
+        const data = {
+            "name": "participant",
+            "children": [
+                {
+                    "name": "demographics",
+                    "children": [
+                        { "name": "sex at birth" }, { "name": "age at recruitment" },
+                        { "name": "geographic location" }, { "name": "ethnicity" },
+                        { "name": "education" }, { "name": "occupation" }
+                    ]
+                },
+                {
+                    "name": "phenotyping",
+                    "children": [
+                        { "name": "physical", "children": [
+                            { "name": "anthropometry", "children": [{"name": "BMI"}, {"name": "waist circumference"}] },
+                            { "name": "cardiovascular", "children": [{"name": "blood pressure"}] },
+                            { "name": "spirometry", "children": [{"name": "lung volume"}] }
+                        ]},
+                        { "name": "mental health", "children": [
+                            { "name": "mood disorders", "children": [{"name": "depression scores (PHQ-9)"}, {"name": "anxiety scores (GAD-7)"}] },
+                            { "name": "cognitive function", "children": [{"name": "reaction time"}] }
+                        ]},
+                        { "name": "lifestyle", "children": [
+                            { "name": "substance use", "children": [{"name": "smoking status"}, {"name": "alcohol consumption"}] },
+                            { "name": "dietary habits" }, { "name": "physical activity" }
+                        ]}
+                    ]
+                },
+                {
+                    "name": "biological sample",
+                    "children": [
+                        { "name": "urine" },
+                        { "name": "blood", "children": [
+                            { "name": "whole genome sequencing", "children": [ 
+                                { "name": "mitochondria", "children": [ { "name": "alignment" }, { "name": "variants", "children": [{"name": "SNVs and indels"}, {"name": "structural variants"}] } ] },
+                                { "name": "nuclear genome", "children": [ { "name": "alignment" }, { "name": "variants", "children": [{"name": "SNVs and indels"}, {"name": "structural variants"}] } ] },
+                                { "name":  "QC" }
+                            ]},
+                            { "name": "proteomics" }, { "name": "metabolomics" }
+                        ]},
+                        { "name": "stool" }
+                    ]
+                }
+            ]
+        };
+
+        const width = 2800, height = 1200, margin = { top: 40, right: 400, bottom: 40, left: 120 };
+        const colorScale = d3.scaleOrdinal().domain(["demographics", "phenotyping", "biological sample"]).range(["#FF9800", "#4CAF50", "#2196F3"]);
+
+        const svg = d3.select("#tree-container").append("svg")
+            .attr("width", width).attr("height", height)
+            .append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+        const tooltip = d3.select("#tooltip");
+        let root;
+        const treemap = d3.tree().size([height - 100, width - margin.left - margin.right]);
+
+        root = d3.hierarchy(data, d => d.children);
+        root.x0 = height / 2; root.y0 = 0;
+
+        if (root.children) root.children.forEach(collapse);
+        update(root);
+
+        function collapse(d) { if (d.children) { d._children = d.children; d._children.forEach(collapse); d.children = null; } }
+        function expand(d) { if (d._children) { d.children = d._children; d.children.forEach(expand); d._children = null; } else if (d.children) { d.children.forEach(expand); } }
+        function collapseAll() { if (root.children) { root.children.forEach(collapse); update(root); } }
+        function expandAll() { expand(root); update(root); }
+
+        function getDescKey(nodeName) { return Object.keys(descriptions).find(key => nodeName.includes(key)); }
+        function getNodeId(d) { return d.ancestors().reverse().map(a => a.data.name).join("-"); }
+
+        function update(source) {
+            const treeData = treemap(root);
+            const nodes = treeData.descendants();
+            const links = treeData.descendants().slice(1);
+            nodes.forEach(d => { d.y = d.depth * 280 });
+
+            const node = svg.selectAll('g.node').data(nodes, d => getNodeId(d));
+
+            const nodeEnter = node.enter().append('g')
+                .attr('class', 'node')
+                .attr("transform", d => `translate(${source.y0},${source.x0})`);
+
+            // --- PAINT ORDER: TEXT FIRST ---
+            nodeEnter.append('text')
+                .attr("dy", ".35em")
+                .attr("x", d => d.children || d._children ? -18 : 18)
+                .attr("text-anchor", d => d.children || d._children ? "end" : "start")
+                .text(d => d.data.name);
+
+            // --- PAINT ORDER: INVISIBLE HITBOX SECOND ---
+            nodeEnter.append('circle').attr('class', 'hitbox').attr('r', 20);
+
+            // --- PAINT ORDER: VISIBLE CIRCLE LAST (ON TOP) ---
+            nodeEnter.append('circle').attr('class', 'main-circle').attr('r', 1e-6);
+
+            const nodeUpdate = nodeEnter.merge(node);
+
+            // Expansion listener on BOTH circles for maximum responsiveness
+            nodeUpdate.selectAll('circle')
+                .on('click', (event, d) => {
+                    event.stopPropagation();
+                    if (d.children) { d._children = d.children; d.children = null; } 
+                    else { d.children = d._children; d._children = null; }
+                    update(d);
+                });
+
+            // Tooltip listener on text
+            nodeUpdate.select('text')
+                .classed("has-description", d => !!getDescKey(d.data.name))
+                .on('click', (event, d) => {
+                    const descKey = getDescKey(d.data.name);
+                    const desc = descriptions[descKey];
+                    if (desc) {
+                        event.stopPropagation();
+                        const branch = d.ancestors().find(a => a.depth === 1);
+                        const accentColor = branch ? colorScale(branch.data.name) : "#333";
+                        tooltip.transition().duration(200).style("opacity", 1);
+                        tooltip.html(`<b>${desc.title}</b><i>${desc.subtitle || ''}</i>${desc.text}<br><a href="${desc.url}" target="_blank">View Technical Specs →</a>`)
+                               .style("border-left-color", accentColor)
+                               .style("left", (event.pageX + 15) + "px").style("top", (event.pageY - 15) + "px");
+                    }
+                });
+
+            nodeUpdate.transition().duration(750).attr("transform", d => `translate(${d.y},${d.x})`);
+
+            nodeUpdate.select('circle.main-circle')
+                .attr('r', 10)
+                .style("fill", d => {
+                    if (d.depth === 0) return "#fff";
+                    const branch = d.ancestors().find(a => a.depth === 1);
+                    return d._children ? colorScale(branch.data.name) : "#fff";
+                })
+                .style("stroke", d => {
+                    if (d.depth === 0) return "#444";
+                    const branch = d.ancestors().find(a => a.depth === 1);
+                    return colorScale(branch.data.name);
+                });
+
+            node.exit().transition().duration(750).attr("transform", d => `translate(${source.y},${source.x})`).remove();
+
+            const link = svg.selectAll('path.link').data(links, d => getNodeId(d));
+            const linkEnter = link.enter().insert('path', "g").attr("class", "link")
+                .attr('d', d => { const o = { x: source.x0, y: source.y0 }; return diagonal(o, o); });
+            linkEnter.merge(link).transition().duration(750).attr('d', d => diagonal(d, d.parent));
+            link.exit().transition().duration(750).attr('d', d => { const o = { x: source.x, y: source.y }; return diagonal(o, o); }).remove();
+
+            nodes.forEach(d => { d.x0 = d.x; d.y0 = d.y; });
+            function diagonal(s, t) { return `M ${s.y} ${s.x} C ${(s.y + t.y) / 2} ${s.x}, ${(s.y + t.y) / 2} ${t.x}, ${t.y} ${t.x}`; }
+        }
+
+        d3.select("body").on("mousedown", (event) => {
+            if (!tooltip.node().contains(event.target)) { tooltip.transition().duration(200).style("opacity", 0); }
+        });
+    </script>
+</body>
+</html>
